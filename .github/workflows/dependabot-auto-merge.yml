@@ -29,6 +29,7 @@ env:
   ALLOW_MINOR: "true"
   ALLOW_PATCH_NO_CI: "true"
   CI_WORKFLOWS: '["CI"]'
+  CI_DISPATCH_WORKFLOW: ""
   REQUIRED_CHECKS: '["Gate (macos-latest)", "Gate (ubuntu-latest)", "Gate (windows-latest)", "Linux musl (portable) + .deb"]'
   DEPLOY_WORKFLOW: "site.yml"
   DEPLOY_INPUT: ""
@@ -55,3 +56,4 @@ jobs:
         run: python3 .github/scripts/dependabot_auto_merge.py
         env:
           GH_TOKEN: ${{ github.token }}
+          PYTHONUNBUFFERED: '1'
