@@ -541,9 +541,9 @@ impl EditorState {
         } else {
             let s = &self.lines[start.line];
             out.push_str(&s[char_to_byte(s, start.col)..]);
-            for ln in (start.line + 1)..end.line {
+            for line in &self.lines[start.line + 1..end.line] {
                 out.push('\n');
-                out.push_str(&self.lines[ln]);
+                out.push_str(line);
             }
             out.push('\n');
             let e = &self.lines[end.line];
