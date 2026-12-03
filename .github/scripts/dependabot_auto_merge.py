@@ -28,7 +28,7 @@ import subprocess
 import sys
 
 VERSION_RE = re.compile(r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[.\-+](?P<pre>[0-9A-Za-z.\-+]*))?$")
-FROM_TO_RE = re.compile(r"from\s+`?v?([0-9][0-9A-Za-z.\-+]*[0-9A-Za-z])`?\s+to\s+`?v?([0-9][0-9A-Za-z.\-+]*[0-9A-Za-z])`?")
+FROM_TO_RE = re.compile(r"from\s+`?v?([0-9](?:[0-9A-Za-z.\-+]*[0-9A-Za-z])?)`?\s+to\s+`?v?([0-9](?:[0-9A-Za-z.\-+]*[0-9A-Za-z])?)`?")
 PKG_ROW_RE = re.compile(r"\[([^\]]+)\]\(https?://[^)]+\)\s*\|\s*`[^`]*`\s*\|", re.I)
 PKG_BUMP_RE = re.compile(r"Bumps?\s+\[([^\]]+)\]\(", re.I)
 MANIFEST_BASENAMES = {
@@ -174,7 +174,10 @@ def base_only_dependency_changes(repo: str, default_branch: str, since_iso: str,
         for c in commits:
             detail = gh(f"/repos/{repo}/commits/{c['sha']}") or {}
             for f in detail.get("files", []):
-                if not path_allowed(f["filename"], True, extra):
+                fn = f["filename"]
+                if fn.startswith(".github/scripts/") or fn == ".github/dependabot.yml" or fn.startswith(".github/workflows/dependabot-auto-merge"):
+                    continue  # policy files maintained by the owner's tooling
+                if not path_allowed(fn, True, extra):
                     return False
         return True
     except Exception:  # noqa: BLE001
@@ -346,7 +349,15 @@ def evaluate_and_act(pr: dict, cfg: dict, default_branch: str, base_tip_date: st
     sec = is_security(pr, alerts)
     print(f"#{n} {pr['title'][:70]} -> {'MERGE' if ok else 'skip'} ({'; '.join(why)}) security={sec}")
     if ok:
-        res = gh(f"/repos/{repo}/pulls/{n}/merge", method="PUT", body={"merge_method": method, "sha": pr["head"]["sha"]})
+        try:
+            res = gh(f"/repos/{repo}/pulls/{n}/merge", method="PUT", body={"merge_method": method, "sha": pr["head"]["sha"]})
+        except RuntimeError as exc:
+            if "403" in str(exc) and "workflow" in str(exc):
+                # GITHUB_TOKEN cannot merge pull requests that modify workflow files (no `workflows` permission).
+                # The owner's local maintainer (user token) merges these; not a decision item.
+                print("   deferring: pull request modifies workflow files, needs a token with `workflows` permission (local maintainer)")
+                return False
+            raise
         print(f"   merged={res.get('merged')} {res.get('sha', '')[:7]}")
         if cfg["deploy_workflow"]:
             print("   deploy:", dispatch_deploy(repo, cfg, default_branch, files))
@@ -385,6 +396,9 @@ def evaluate_and_act(pr: dict, cfg: dict, default_branch: str, base_tip_date: st
                 tip = gh(f"/repos/{repo}/commits/{default_branch}") or {}
                 return evaluate_and_act(fresh, cfg, default_branch, tip.get("commit", {}).get("committer", {}).get("date", base_tip_date), alerts, method)
         except Exception as exc:  # noqa: BLE001
+            if "403" in str(exc) and "workflow" in str(exc):
+                print("   deferring: workflow-file change, handled by the local maintainer")
+                return False
             print(f"   branch refresh failed: {exc}")
         return False
     ci_failed = any(("check " in w and "failure" in w) or ("required check" in w and ("failure" in w or "cancelled" in w)) for w in why)
