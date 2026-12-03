@@ -167,6 +167,20 @@ def path_allowed(path: str, is_actions_pr: bool, extra: list[str]) -> bool:
     return any(re.fullmatch(p.replace("**", ".*").replace("*", "[^/]*"), path) for p in extra)
 
 
+def base_only_dependency_changes(repo: str, default_branch: str, since_iso: str, is_actions_pr: bool, extra: list[str]) -> bool:
+    """True when every commit on the default branch after `since_iso` only touched dependency files."""
+    try:
+        commits = gh(f"/repos/{repo}/commits?sha={default_branch}&since={since_iso}&per_page=20") or []
+        for c in commits:
+            detail = gh(f"/repos/{repo}/commits/{c['sha']}") or {}
+            for f in detail.get("files", []):
+                if not path_allowed(f["filename"], True, extra):
+                    return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def evaluate(pr: dict, files: list[dict], runs: list[dict], statuses: list[dict], cfg: dict, default_branch: str, base_tip_date: str,
              alerts: set[str] | None) -> tuple[bool, list[str], bool]:
     """Returns (eligible, reasons, needs_attention)."""
@@ -206,7 +220,8 @@ def evaluate(pr: dict, files: list[dict], runs: list[dict], statuses: list[dict]
             continue
         return False, [f"update level {lvl} not allowed ({a}->{b})"], sec
     head = pr["head"]["sha"]
-    mine = [c for c in runs if c.get("head_sha") == head]
+    # Ignore this workflow's own check run (it is still in progress while we evaluate).
+    mine = [c for c in runs if c.get("head_sha") == head and c.get("name") != "auto-merge"]
     has_ci = bool(cfg["ci_workflows"])
     for prefix in cfg["required_checks"]:
         matching = [c for c in mine if c["name"].startswith(prefix)]
@@ -228,9 +243,10 @@ def evaluate(pr: dict, files: list[dict], runs: list[dict], statuses: list[dict]
     if not mine and has_ci and not cfg["allow_patch_no_ci"] and "patch" in levels:
         return False, ["no CI evidence on head"], False
     if mine and has_ci:
-        # CI must have run against the current base: base tip older than the earliest check run start.
+        # CI must have run against the current base.  Exception: when the base only moved because other
+        # Dependabot updates were merged in the meantime (dependency files only), the result still counts.
         starts = [c.get("started_at") for c in mine if c.get("started_at")]
-        if base_tip_date and starts and base_tip_date > min(starts):
+        if base_tip_date and starts and base_tip_date > min(starts) and not base_only_dependency_changes(repo, default_branch, min(starts), is_actions_pr, cfg["allowed_paths"]):
             return False, ["base branch moved after CI"], False
     if pr.get("mergeable") is not True or pr.get("mergeable_state") != "clean":
         return False, [f"mergeable={pr.get('mergeable')} state={pr.get('mergeable_state')}"], sec and pr.get("mergeable_state") == "dirty"
@@ -404,7 +420,7 @@ def main() -> int:
     if method == "squash" and not repo_info.get("allow_squash_merge"):
         method = "merge" if repo_info.get("allow_merge_commit") else "rebase"
     prs = [p for p in gh(f"/repos/{repo}/pulls?state=open&per_page=50") or [] if p["user"]["login"] == "dependabot[bot]"]
-    if event_name == "pull_request_target":
+    if event_name == "pull_request":
         prs = [p for p in prs if p["number"] == event["pull_request"]["number"]]
     if event_name == "workflow_run" and not str(event.get("workflow_run", {}).get("head_branch", "")).startswith("dependabot/"):
         print("workflow_run was not for a dependabot branch; nothing to do")
